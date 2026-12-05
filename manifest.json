@@ -1,0 +1,8 @@
+{
+  "name": "Sonosphere",
+  "description": "Scrobble your Spotify listens to Sonosphere.",
+  "preview": "sonia.webp",
+  "main": "dist/index.js",
+  "readme": "README.md",
+  "tags": ["scrobbling", "listenbrainz"]
+}
