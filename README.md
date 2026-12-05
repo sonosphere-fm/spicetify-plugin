@@ -1,5 +1,7 @@
 # Sonosphere for Spicetify
 
+<img src="sonia.webp" alt="Sonia, the Sonosphere mascot" width="180" align="right">
+
 This extension sends your Spotify desktop listens to [Sonosphere](https://sonosphere.fm) using its ListenBrainz-compatible API.
 
 ## Install
