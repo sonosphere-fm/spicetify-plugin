@@ -183,19 +183,21 @@
     if (!spotifyId && !item.uri.startsWith("spotify:local:"))
       return;
     const artist = Object.keys(meta).filter((key) => /^artist_name(?::\d+)?$/.test(key) && meta[key]).sort((a, b) => Number(a.split(":")[1] ?? 0) - Number(b.split(":")[1] ?? 0)).map((key) => meta[key]);
+    const primaryArtist = meta.artist_name || artist[0];
     const track = meta.title || item.name;
-    if (!track || !artist.length)
+    if (!track || !primaryArtist)
       return;
     const url = spotifyId ? `https://open.spotify.com/track/${spotifyId}` : undefined;
     return {
       track_name: track,
-      artist_name: [...new Set(artist)].join(", "),
+      artist_name: primaryArtist,
       release_name: meta.album_title || meta.album_name || undefined,
       additional_info: {
         spotify_id: url,
         origin_url: url,
         spotify_uri: spotifyId ? item.uri : undefined,
         spotify_album_uri: spotifyId ? meta.album_uri : undefined,
+        spotify_artist_names: spotifyId ? [...new Set(artist)] : undefined,
         spotify_artist_uris: spotifyId ? Object.keys(meta).filter((key) => /^artist_uri(?::\d+)?$/.test(key) && meta[key]).map((key) => meta[key]).filter(Boolean) : undefined,
         duration_ms: duration,
         tracknumber: meta.track_number || meta.tracknumber || undefined,
