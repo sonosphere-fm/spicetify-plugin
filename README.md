@@ -16,6 +16,17 @@ spicetify config extensions index.js
 spicetify -n apply
 ```
 
+On Windows, run these commands in PowerShell to download and install the extension:
+
+```powershell
+$extensionDir = spicetify path -e root
+Invoke-WebRequest `
+  -Uri "https://raw.githubusercontent.com/sonosphere-fm/spicetify-plugin/main/dist/index.js" `
+  -OutFile (Join-Path $extensionDir "index.js")
+spicetify config extensions index.js
+spicetify apply
+```
+
 Reload Spotify to load the extension. Create a ListenBrainz token in [Sonosphere's application settings](https://sonosphere.fm/settings/applications), then open Spotify Settings and paste it into the Sonosphere section. Select **Save token**. Spotify stores the token locally; **Disconnect** removes it.
 
 ## When a listen counts
