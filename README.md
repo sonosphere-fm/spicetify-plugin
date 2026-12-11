@@ -31,9 +31,15 @@ Reload Spotify to load the extension. Create a ListenBrainz token in [Sonosphere
 
 ## When a listen counts
 
-Sonosphere shows the track under Now Playing when playback starts. The extension saves the listen when the track ends or you skip, as long as you've listened to at least half the track or four minutes, whichever is shorter. An eight-second track can count after four seconds.
+Sonosphere shows the track under Now Playing when playback starts. The extension saves the listen once you've listened to half the track or four minutes, whichever is shorter, so skipping or closing Spotify after that point still counts. An eight-second track can count after four seconds. Seeking ahead doesn't add listening time, and each play of a repeated track counts separately.
+
+If a listen can't be sent, for example because you're offline, the extension keeps it and retries every minute, sending pending listens in order with their original times.
 
 The extension sends the title, artist credits, album, Spotify link, and playback duration when available. See the [Sonosphere API docs](https://sonosphere.fm/developers.md) for the submission format.
+
+## Updates
+
+The extension checks GitHub for a new version every six hours. When it finds one, Spotify shows a notice, and the new version runs the next time Spotify loads. Installing a newer `dist/index.js` yourself works too.
 
 ## Build from source
 
@@ -45,3 +51,5 @@ spicetify -n -e refresh
 ```
 
 Reload the Spotify window to pick up the new bundle.
+
+When releasing, raise `sonosphereVersion` in `index.ts` and rebuild. Installed copies only update to a higher version.

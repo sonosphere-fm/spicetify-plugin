@@ -2,6 +2,13 @@
   // index.ts
   var endpoint = "https://sonosphere.fm/1/submit-listens";
   var tokenKey = "sonosphere.listenbrainzToken";
+  var queueKey = "sonosphere.pendingListens";
+  var maxQueued = 1000;
+  var sonosphereVersion = "1.1.0";
+  var updateUrl = "https://raw.githubusercontent.com/sonosphere-fm/spicetify-plugin/main/dist/index.js";
+  var updateKey = "sonosphere.update";
+  var updateCheckedKey = "sonosphere.updateCheckedAt";
+  var updateInterval = 6 * 60 * 60 * 1000;
   function mountSettings() {
     const existing = document.getElementById("sonosphere-settings");
     const settingsPage = document.querySelector(".main-settings-container, [data-testid='settings-page']");
@@ -168,11 +175,6 @@
     });
     return section;
   }
-  new MutationObserver(mountSettings).observe(document.documentElement, {
-    childList: true,
-    subtree: true
-  });
-  mountSettings();
   function positiveNumber(value) {
     const number = Number(value);
     return Number.isFinite(number) && number > 0 ? Math.round(number) : undefined;
@@ -216,32 +218,88 @@
       }
     };
   }
-  async function submitListen(token, type, track, startedAt, played) {
+  async function post(token, type, listen) {
     try {
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { Authorization: `Token ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          listen_type: type,
-          payload: [{
-            listened_at: startedAt,
-            track_metadata: {
-              ...track,
-              additional_info: { ...track.additional_info, duration_played_ms: played }
-            }
-          }]
-        })
+        body: JSON.stringify({ listen_type: type, payload: [listen] })
       });
-      if (!response.ok) {
-        console.warn(`[Sonosphere] ${type} rejected (HTTP ${response.status})`);
-      } else if (type === "single") {
-        console.info("[Sonosphere] Scrobbled:", track.track_name, "—", track.artist_name);
-      }
+      if (response.ok)
+        return "ok";
+      console.warn(`[Sonosphere] ${type} rejected (HTTP ${response.status})`);
+      return [401, 403, 408, 429].includes(response.status) || response.status >= 500 ? "retry" : "drop";
     } catch (error) {
       console.warn(`[Sonosphere] Could not submit ${type}`, error);
+      return "retry";
     }
   }
-  (function watchSongs() {
+  function readQueue() {
+    try {
+      const queue = JSON.parse(localStorage.getItem(queueKey) ?? "[]");
+      return Array.isArray(queue) ? queue : [];
+    } catch {
+      return [];
+    }
+  }
+  function writeQueue(queue) {
+    try {
+      if (queue.length)
+        localStorage.setItem(queueKey, JSON.stringify(queue.slice(-maxQueued)));
+      else
+        localStorage.removeItem(queueKey);
+    } catch (error) {
+      console.warn("[Sonosphere] Could not save pending listens", error);
+    }
+  }
+  function sameListen(a, b) {
+    return a.listened_at === b.listened_at && a.track_metadata.track_name === b.track_metadata.track_name;
+  }
+  var flushing = false;
+  async function flushQueue() {
+    const token = localStorage.getItem(tokenKey);
+    if (flushing || !token || !readQueue().length)
+      return;
+    flushing = true;
+    try {
+      for (let sent = 0;sent < 20; sent++) {
+        const [listen] = readQueue();
+        if (!listen)
+          break;
+        const result = await post(token, "single", listen);
+        if (result === "retry")
+          break;
+        const queue = readQueue();
+        if (queue[0] && sameListen(queue[0], listen))
+          queue.shift();
+        writeQueue(queue);
+        if (result === "ok") {
+          console.info("[Sonosphere] Scrobbled:", listen.track_metadata.track_name, "—", listen.track_metadata.artist_name);
+        }
+      }
+    } finally {
+      flushing = false;
+    }
+  }
+  async function scrobble(token, track, startedAt, played) {
+    const listen = {
+      listened_at: startedAt,
+      track_metadata: { ...track, additional_info: { ...track.additional_info, duration_played_ms: played } }
+    };
+    if (readQueue().length) {
+      writeQueue([...readQueue(), listen]);
+      return flushQueue();
+    }
+    const result = await post(token, "single", listen);
+    if (result === "ok")
+      console.info("[Sonosphere] Scrobbled:", track.track_name, "—", track.artist_name);
+    else if (result === "retry")
+      writeQueue([...readQueue(), listen]);
+  }
+  function threshold(duration) {
+    return duration === undefined ? 240000 : Math.min(duration / 2, 240000);
+  }
+  function watchSongs() {
     const api = typeof Spicetify === "undefined" ? undefined : Spicetify;
     const player = api?.Player;
     if (!player?.addEventListener) {
@@ -253,17 +311,26 @@
     let previousTime = performance.now();
     let previousPosition;
     let wasPlaying = false;
-    function finish(elapsed) {
-      if (!current?.track || current.finished)
+    function maybeScrobble() {
+      if (!current?.track || current.scrobbled)
         return;
-      current.finished = true;
-      const { duration, startedAt, track } = current;
-      const tail = wasPlaying ? Math.min(elapsed, 1000) : 0;
-      const played = Math.round(Math.min(current.played + tail, duration ?? Infinity));
-      const threshold = duration === undefined ? 240000 : Math.min(duration / 2, 240000);
+      const played = Math.round(Math.min(current.played, current.duration ?? Infinity));
+      if (played < threshold(current.duration))
+        return;
       const token = localStorage.getItem(tokenKey);
-      if (token && played >= threshold)
-        submitListen(token, "single", track, startedAt, played);
+      if (!token)
+        return;
+      current.scrobbled = true;
+      scrobble(token, current.track, current.startedAt, played);
+    }
+    function finish(elapsed) {
+      if (!current)
+        return;
+      if (wasPlaying) {
+        const remaining = current.duration !== undefined && previousPosition !== undefined ? current.duration - previousPosition : 2000;
+        current.played += Math.max(0, Math.min(elapsed, remaining));
+      }
+      maybeScrobble();
     }
     function update(state) {
       const now = performance.now();
@@ -280,30 +347,30 @@
         return;
       }
       const position = player?.getProgress?.();
-      const advanced = position === undefined || previousPosition === undefined ? 0 : position - previousPosition;
-      previousPosition = position;
-      const changed = current?.uri !== item.uri;
+      const advanced = position === undefined || previousPosition === undefined ? undefined : position - previousPosition;
       const duration = positiveNumber(state?.duration) ?? positiveNumber(player?.getDuration?.()) ?? positiveNumber(item.duration?.milliseconds) ?? positiveNumber(item.metadata?.duration);
       const playing = state?.isPaused === undefined ? player?.isPlaying?.() === true : !state.isPaused;
-      const replayed = duration !== undefined && duration > 3000 && position !== undefined && position < 2000 && advanced < 3000 - duration;
+      const changed = current?.uri !== item.uri;
+      const replayed = !changed && duration !== undefined && duration > 3000 && position !== undefined && advanced !== undefined && advanced < 0 && (position < 2000 && advanced < 3000 - duration || Math.abs(duration - previousPosition + position - elapsed) <= 2500);
       if (changed || replayed || !current) {
         finish(elapsed);
+        const alreadyPlayed = playing && position !== undefined && position > 0 && position <= elapsed + 1500 ? position : 0;
         current = {
           uri: item.uri,
-          startedAt: Math.floor(Date.now() / 1000),
-          played: 0,
-          announced: false
+          startedAt: Math.floor((Date.now() - alreadyPlayed) / 1000),
+          played: alreadyPlayed,
+          announced: false,
+          scrobbled: false
         };
         console.log("[Sonosphere] Now playing:", item.metadata?.title ?? item.name, item.uri);
-      } else if (wasPlaying && (playing || elapsed <= 2000)) {
-        current.played += Math.min(elapsed, 2000);
+      } else if (wasPlaying || playing) {
+        current.played += advanced !== undefined && advanced >= 0 && advanced <= elapsed + 1500 ? advanced : wasPlaying && playing ? Math.min(elapsed, 2000) : 0;
       }
+      previousPosition = position;
       wasPlaying = playing;
       current.duration = duration ?? current.duration;
       current.track ??= trackMetadata(item, current.duration, api?.Platform?.version);
-      if (!playing && duration !== undefined && position !== undefined && position >= duration) {
-        finish(0);
-      }
+      maybeScrobble();
       if (current.announced || !playing)
         return;
       const token = localStorage.getItem(tokenKey);
@@ -311,7 +378,7 @@
       if (!token || !track)
         return;
       current.announced = true;
-      submitListen(token, "playing_now", track);
+      post(token, "playing_now", { track_metadata: track });
     }
     function poll() {
       const state = player?.origin?._state ?? api?.Platform?.PlayerAPI?.getState?.() ?? player?.data;
@@ -327,5 +394,80 @@
     player.addEventListener("onplaypause", onPlaybackChange);
     setInterval(poll, 1000);
     poll();
-  })();
+    window.addEventListener("online", () => void flushQueue());
+    setInterval(() => void flushQueue(), 60000);
+    flushQueue();
+  }
+  function bundleVersion(code) {
+    return /\bsonosphereVersion = "(\d+(?:\.\d+)*)"/.exec(code)?.[1];
+  }
+  function isNewer(a, b) {
+    const left = a.split(".").map(Number);
+    const right = b.split(".").map(Number);
+    for (let i = 0;i < Math.max(left.length, right.length); i++) {
+      const difference = (left[i] ?? 0) - (right[i] ?? 0);
+      if (difference)
+        return difference > 0;
+    }
+    return false;
+  }
+  function runDownloadedUpdate() {
+    const code = localStorage.getItem(updateKey);
+    const downloaded = code ? bundleVersion(code) : undefined;
+    if (!code || downloaded === sonosphereVersion)
+      return false;
+    if (!downloaded || !isNewer(downloaded, sonosphereVersion)) {
+      localStorage.removeItem(updateKey);
+      return false;
+    }
+    const script = document.createElement("script");
+    script.textContent = code;
+    (document.head ?? document.documentElement).append(script);
+    if (globalThis.__sonosphere === downloaded)
+      return true;
+    console.warn(`[Sonosphere] Could not start downloaded version ${downloaded}; using ${sonosphereVersion}`);
+    localStorage.removeItem(updateKey);
+    return false;
+  }
+  async function checkForUpdate() {
+    try {
+      if (Date.now() - Number(localStorage.getItem(updateCheckedKey)) < updateInterval)
+        return;
+      localStorage.setItem(updateCheckedKey, String(Date.now()));
+      const response = await fetch(updateUrl, { cache: "no-store" });
+      if (!response.ok)
+        return;
+      const code = await response.text();
+      const latest = bundleVersion(code);
+      if (!latest || !isNewer(latest, sonosphereVersion) || !code.includes(tokenKey))
+        return;
+      const saved = localStorage.getItem(updateKey);
+      if (saved && bundleVersion(saved) === latest)
+        return;
+      localStorage.setItem(updateKey, code);
+      console.info(`[Sonosphere] Downloaded version ${latest}; it starts when Spotify reloads`);
+      if (typeof Spicetify !== "undefined") {
+        Spicetify.showNotification?.(`Sonosphere ${latest} is ready. Reload Spotify to finish updating.`);
+      }
+    } catch (error) {
+      console.warn("[Sonosphere] Update check failed", error);
+    }
+  }
+  function main() {
+    new MutationObserver(mountSettings).observe(document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+    mountSettings();
+    watchSongs();
+    setTimeout(() => void checkForUpdate(), 1e4);
+    setInterval(() => void checkForUpdate(), 60 * 60 * 1000);
+  }
+  var running = globalThis.__sonosphere;
+  if (running) {
+    console.info(`[Sonosphere] Version ${running} is already running; skipping ${sonosphereVersion}`);
+  } else if (!runDownloadedUpdate()) {
+    globalThis.__sonosphere = sonosphereVersion;
+    main();
+  }
 })();
